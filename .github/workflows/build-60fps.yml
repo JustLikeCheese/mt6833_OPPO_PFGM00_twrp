@@ -1,0 +1,131 @@
+name: build-60fps
+
+# Personal test build: compiles this branch on every push and keeps the image as an artifact.
+on:
+  push:
+    branches: [build/60fps]
+
+jobs:
+  build:
+    if: github.event.repository.owner.id == github.event.sender.id
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+    - name: Display Run Parameters
+      run: |
+        echo "::group::User Environment Variables"
+        echo "Manifest URL: ${{ 'https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp' }}"
+        echo "Manifest Branch: ${{ 'twrp-12.1' }}"
+        echo "Device Tree URL: ${{ 'https://github.com/JustLikeCheese/mt6833_OPPO_PFGM00_twrp.git' }}"
+        echo "Device Tree Branch: ${{ 'build/60fps' }}"
+        echo "Device Path: ${{ 'device/oplus/OP5231' }}"
+        echo "Device Name: ${{ 'OP5231' }}"
+        echo "Makefile Name: ${{ 'twrp_OP5231' }}"
+        echo "Build Target: ${{ 'recovery' }}.img"
+        echo "::endgroup::"
+ 
+    # You might want to Checkout your repo first, but not mandatory
+    - name: Check Out
+      uses: actions/checkout@v3
+    # Cleanup The Actions Workspace Using Custom Composite Run Actions
+    - name: Cleanup
+      uses: rokibhasansagar/slimhub_actions@main
+      # That's it! Now use your normal steps
+
+    - name: Prepare the environment
+      run: |
+        sudo apt update
+        sudo apt -y upgrade
+        sudo apt -y install gperf gcc-multilib gcc-10-multilib g++-multilib g++-10-multilib libc6-dev lib32ncurses6 lib32ncurses-dev x11proto-core-dev libx11-dev tree lib32z-dev libgl1-mesa-dev libxml2-utils xsltproc bc ccache lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev libwxgtk3.2-dev libxml2 lzop pngcrush schedtool squashfs-tools imagemagick libbz2-dev lzma ncftp qemu-user-static libstdc++-10-dev libncurses6 python3
+    - name: Install OpenJDK
+      uses: actions/setup-java@v3
+      with:
+        distribution: 'zulu'
+        java-version: '8'
+
+    - name: Setup SSH Keys
+      if: ${{ startsWith('https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp', 'git@github.com') }}
+      uses: webfactory/ssh-agent@v0.5.4
+      with:
+          ssh-private-key: |
+              ${{ secrets.SSH_PRIVATE_KEY }}
+    - name: Install repo
+      run: |
+        mkdir ~/bin
+        curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+        chmod a+x ~/bin/repo
+        sudo ln -sf ~/bin/repo /usr/bin/repo
+      
+    - name: Initialize repo
+      run: |
+        mkdir workspace
+        cd workspace
+        echo "workspace-folder=$(pwd)" >> $GITHUB_OUTPUT
+        git config --global user.name "EnderPhantomWing"
+        git config --global user.email "148874817+EnderPhantomWing@users.noreply.github.com"
+        repo init --depth=1 -u ${{ 'https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp' }} -b ${{ 'twrp-12.1' }}
+      id: pwd
+          
+    - name: Repo Sync
+      run: |
+        repo sync -j$(nproc --all) --force-sync
+      working-directory: workspace
+
+    - name: rm recovery
+      run: |
+        cd workspace
+        rm -rf ./${{ 'bootable/recovery' }}
+        
+    - name: Clone recovery
+      run: |
+        cd workspace
+        git clone ${{ 'https://github.com/2481849298/twrp_recovery' }} ./${{ 'bootable/recovery' }}
+ 
+    # TW_FRAMERATE is not wired up to BoardConfig in this tree, so the GUI is
+    # always built with the 30 fps default in gui/objects.hpp.
+    - name: Set GUI frame rate
+      run: |
+        f=workspace/${{ 'bootable/recovery' }}/gui/objects.hpp
+        sed -i 's/^#define TW_FRAMERATE 30\r\?$/#define TW_FRAMERATE 60/' "$f"
+        grep -n '^#define TW_FRAMERATE 60$' "$f"
+
+    - name: Clone device tree
+      run: |
+        git clone ${{ 'https://github.com/JustLikeCheese/mt6833_OPPO_PFGM00_twrp.git' }} -b ${{ 'build/60fps' }} ./${{ 'device/oplus/OP5231' }}
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+
+    - name: Check Build Tree
+      uses: haya14busa/action-cond@v1
+      id: buildtree
+      with:
+        cond: ${{ 'twrp-12.1' == 'twrp-11' || 'twrp-12.1' == 'twrp-12.1' }}
+        if_true: twrp
+        if_false: omni
+
+    - name: Sync Device Dependencies
+      run: |
+        bash ${GITHUB_WORKSPACE}/scripts/convert.sh ${{ 'device/oplus/OP5231' }}/${{ steps.buildtree.outputs.value }}.dependencies
+        repo sync -j$(nproc --all)
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      continue-on-error: true
+
+    - name: Set Swap Space
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 12
+
+    - name: Building recovery
+      run: |
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        lunch ${{ 'twrp_OP5231' }}-eng && make clean && make ${{ 'recovery' }}image -j$(nproc --all)
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
+    - name: Upload image
+      uses: actions/upload-artifact@v4
+      with:
+        name: twrp-60fps
+        path: workspace/out/target/product/OP5231/recovery.img
+        if-no-files-found: error
