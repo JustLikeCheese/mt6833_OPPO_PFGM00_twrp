@@ -121,6 +121,14 @@ jobs:
         cd workspace
         git clone ${{ github.event.inputs.RECOVERY_SOURCE_URL }} ./${{ github.event.inputs.RECOVERY_PATH }}
  
+    # TW_FRAMERATE is not wired up to BoardConfig in this tree, so the GUI is
+    # always built with the 30 fps default in gui/objects.hpp.
+    - name: Set GUI frame rate
+      run: |
+        f=workspace/${{ github.event.inputs.RECOVERY_PATH }}/gui/objects.hpp
+        sed -i 's/^#define TW_FRAMERATE 30\r\?$/#define TW_FRAMERATE 60/' "$f"
+        grep -n '^#define TW_FRAMERATE 60$' "$f"
+
     - name: Clone device tree
       run: |
         git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.DEVICE_PATH }}
